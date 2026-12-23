@@ -865,7 +865,7 @@ namespace PMS2 {
 
     #define NTC_RBOT 2200.0f
     #define NTC_R25 10000.0f
-    #define NTC_B 3988.0f
+    #define NTC_B 3380.0f
     #define NTC_T0 298.15f
 
     float NTCToCelsius(u16 ntc) {
