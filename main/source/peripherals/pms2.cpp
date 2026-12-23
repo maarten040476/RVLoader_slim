@@ -12,9 +12,13 @@
 
 #define PMS2_ADDR (0x20 << 1)
 #define PMS2L_ADDR (0x21 << 1)
+#define FPGA_ADDR (0x23 << 1)
 
 #define PGM_BLOCK_SIZE  0x80UL      //bytes
 #define PMS2_PAYLOAD_ADDR 0x2000UL
+
+#define FPGA_BLOCK_SIZE 0x100UL     //256 bytes per SPI flash page
+#define FPGA_PAYLOAD_ADDR 0x100000UL
 
 #define CMD_GETVER              0x00
 #define CMD_BOOTBL              0x01
@@ -242,6 +246,137 @@ namespace PMS2 {
         printf("Starting PMS2 update thread\n");
         LWP_CreateThread(&updateThreadHandle, updateThread, NULL, updateThreadStack, STACKSIZE, 30);
     }
+
+static void* fpgaUpdateThread(void* arg) {
+    u8 error;
+    u8 tempBuffer[5 + FPGA_BLOCK_SIZE];
+    u8 unlockBuffer[8] = {'S', 'L', 'I', 'M', 'F', 'P', 'G', 'A'};
+    const u8 FPGAMagic[8] = {'S', 'L', 'I', 'M', 'F', 'P', 'G', 'A'};
+    u8 magic[8];
+    u8 writeFlashError;
+
+    printf("FPGA update thread started\n");
+    u8 verBuffer[3];
+    u16 version;
+    u16 minVer;
+    u16 majVer;
+
+    FILE* fp = fopen(updatePath.c_str(), "rb");
+    if (!fp) {
+        LWP_MutexLock(updateMutex);
+        updateSuccess = false;
+        updating = false;
+        LWP_MutexUnlock(updateMutex);
+        return NULL;
+    }
+
+    // Verify "SLIMFPGA" magic header
+    if (fread(magic, 1, sizeof(magic), fp) != sizeof(magic) || memcmp(magic, FPGAMagic, sizeof(magic))) {
+        fclose(fp);
+        LWP_MutexLock(updateMutex);
+        updateSuccess = false;
+        updating = false;
+        LWP_MutexUnlock(updateMutex);
+        return NULL;
+    }
+
+    printf("Reading FPGA version\n");
+    i2c_readBuffer(FPGA_ADDR, CMD_GETVER, &error, verBuffer, 3);
+    version = verBuffer[1] | (verBuffer[2] << 8);
+    minVer = (version & 0x0007);
+    majVer = ((version >> 3) & 0x1FFF);
+    printf("FPGA currently running: %s (v%u.%u)\n", verBuffer[0] ? "bootloader" : "payload", majVer, minVer);
+
+    // Enter FPGA flash mode (optional if FPGA flashes directly, harmless if acknowledged)
+    i2c_writeBuffer(FPGA_ADDR, CMD_BOOTBL, unlockBuffer, 8, &error);
+    usleep(50000);
+
+    fseek(fp, 0, SEEK_END);
+    u32 size = ftell(fp) - sizeof(magic);
+    fseek(fp, sizeof(magic), SEEK_SET);
+
+    u32 tempSize = size;
+    u32 flashedSize = 0;
+    u32 address = FPGA_PAYLOAD_ADDR;
+
+    while (tempSize >= (FPGA_BLOCK_SIZE + 2)) {
+        u8 retries = PMS_FLASH_RETRIES;
+        bool flashed = false;
+
+        tempBuffer[0] = address & 0xFF;
+        tempBuffer[1] = (address >> 8) & 0xFF;
+        tempBuffer[2] = (address >> 16) & 0xFF;
+        fread(&tempBuffer[3], 1, FPGA_BLOCK_SIZE + 2, fp);
+
+        while (retries-- && !flashed) {
+            i2c_writeReadBuffer(FPGA_ADDR, CMD_WRITEFLASH, tempBuffer, 5 + FPGA_BLOCK_SIZE, &writeFlashError, 1, &error);
+
+            if (writeFlashError == ERR_NONE)
+                flashed = true;
+            else
+                printf("FPGA %06X: writeFlashError: %d\n", address, writeFlashError);
+        }
+
+        if (!flashed) {
+            fclose(fp);
+            i2c_writeBuffer(FPGA_ADDR, CMD_BOOTPAYLOAD, unlockBuffer, 8, &error);
+            usleep(100000);
+            LWP_MutexLock(updateMutex);
+            updateSuccess = false;
+            updating = false;
+            LWP_MutexUnlock(updateMutex);
+            return NULL;
+        }
+
+        flashedSize += FPGA_BLOCK_SIZE + 2;
+        tempSize -= FPGA_BLOCK_SIZE + 2;
+        address += FPGA_BLOCK_SIZE;
+
+        LWP_MutexLock(updateMutex);
+        updateProgress = 100 * flashedSize / size;
+        LWP_MutexUnlock(updateMutex);
+    }
+    fclose(fp);
+
+    printf("FPGA booting payload\n");
+    i2c_writeBuffer(FPGA_ADDR, CMD_BOOTPAYLOAD, unlockBuffer, 8, &error);
+    usleep(100000);
+
+    LWP_MutexLock(updateMutex);
+    updating = false;
+    updateSuccess = true;
+    LWP_MutexUnlock(updateMutex);
+    return NULL;
+}
+
+void startFPGAUpdate(std::string path) {
+    if (!updateMutex)
+        LWP_MutexInit(&updateMutex, false);
+    LWP_MutexLock(updateMutex);
+    if (updating) {
+        LWP_MutexUnlock(updateMutex);
+        return;
+    }
+    updating = true;
+    updateSuccess = false;
+    updatePath = path;
+    updateProgress = 0;
+    LWP_MutexUnlock(updateMutex);
+
+    if (updateThreadStack == NULL)
+        updateThreadStack = (u8 *)memalign(32, STACKSIZE);
+
+    printf("Starting FPGA update thread\n");
+    LWP_CreateThread(&updateThreadHandle, fpgaUpdateThread, NULL, updateThreadStack, STACKSIZE, 30);
+}
+
+float getFPGAVer() {
+    u8 error;
+    u8 verBuffer[3] = {0, 0, 0};
+    i2c_readBuffer(FPGA_ADDR, CMD_GETVER, &error, verBuffer, 3);
+    u16 version = verBuffer[1] | (verBuffer[2] << 8);
+    return ((version >> 3) & 0x1FFF) + (version & 0x0007) / 10.0f;
+}
 
     static inline void swap32(u8* data) {
         u8 temp;
