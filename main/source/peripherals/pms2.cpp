@@ -270,7 +270,7 @@ static void* fpgaUpdateThread(void* arg) {
         return NULL;
     }
 
-    // Verify "SLIMFPGA" magic header
+    // 1. Verify "SLIMFPGA" magic header
     if (fread(magic, 1, sizeof(magic), fp) != sizeof(magic) || memcmp(magic, FPGAMagic, sizeof(magic))) {
         fclose(fp);
         LWP_MutexLock(updateMutex);
@@ -280,47 +280,98 @@ static void* fpgaUpdateThread(void* arg) {
         return NULL;
     }
 
+    // 2. Verify exact block-aligned payload size (reject empty or truncated files)
+    fseek(fp, 0, SEEK_END);
+    long fileLen = ftell(fp);
+    if (fileLen <= (long)sizeof(magic)) {
+        fclose(fp);
+        LWP_MutexLock(updateMutex);
+        updateSuccess = false;
+        updating = false;
+        LWP_MutexUnlock(updateMutex);
+        return NULL;
+    }
+    u32 size = (u32)fileLen - sizeof(magic);
+    if (size == 0 || (size % (FPGA_BLOCK_SIZE + 2)) != 0) {
+        printf("FPGA update failed: invalid file size (%u bytes)\n", size);
+        fclose(fp);
+        LWP_MutexLock(updateMutex);
+        updateSuccess = false;
+        updating = false;
+        LWP_MutexUnlock(updateMutex);
+        return NULL;
+    }
+    fseek(fp, sizeof(magic), SEEK_SET);
+
+    // 3. Check FPGA presence and request flash/bootloader mode
     printf("Reading FPGA version\n");
     i2c_readBuffer(FPGA_ADDR, CMD_GETVER, &error, verBuffer, 3);
+    if (error) {
+        printf("FPGA not responding on I2C\n");
+        fclose(fp);
+        LWP_MutexLock(updateMutex);
+        updateSuccess = false;
+        updating = false;
+        LWP_MutexUnlock(updateMutex);
+        return NULL;
+    }
     version = verBuffer[1] | (verBuffer[2] << 8);
     minVer = (version & 0x0007);
     majVer = ((version >> 3) & 0x1FFF);
     printf("FPGA currently running: %s (v%u.%u)\n", verBuffer[0] ? "bootloader" : "payload", majVer, minVer);
 
-    // Enter FPGA flash mode (optional if FPGA flashes directly, harmless if acknowledged)
     i2c_writeBuffer(FPGA_ADDR, CMD_BOOTBL, unlockBuffer, 8, &error);
     usleep(50000);
 
-    fseek(fp, 0, SEEK_END);
-    u32 size = ftell(fp) - sizeof(magic);
-    fseek(fp, sizeof(magic), SEEK_SET);
+    // Confirm FPGA entered flash/bootloader mode (verBuffer[0] == 1)
+    i2c_readBuffer(FPGA_ADDR, CMD_GETVER, &error, verBuffer, 3);
+    if (error || verBuffer[0] != 1) {
+        printf("FPGA failed to enter flash mode (err=%u, mode=%u)\n", error, verBuffer[0]);
+        fclose(fp);
+        LWP_MutexLock(updateMutex);
+        updateSuccess = false;
+        updating = false;
+        LWP_MutexUnlock(updateMutex);
+        return NULL;
+    }
 
+    // 4. Stream all 256-byte blocks with verified I2C error & status checks
     u32 tempSize = size;
     u32 flashedSize = 0;
     u32 address = FPGA_PAYLOAD_ADDR;
 
-    while (tempSize >= (FPGA_BLOCK_SIZE + 2)) {
+    while (tempSize) {
         u8 retries = PMS_FLASH_RETRIES;
         bool flashed = false;
 
         tempBuffer[0] = address & 0xFF;
         tempBuffer[1] = (address >> 8) & 0xFF;
         tempBuffer[2] = (address >> 16) & 0xFF;
-        fread(&tempBuffer[3], 1, FPGA_BLOCK_SIZE + 2, fp);
+
+        if (fread(&tempBuffer[3], 1, FPGA_BLOCK_SIZE + 2, fp) != (FPGA_BLOCK_SIZE + 2)) {
+            printf("FPGA update failed: file read error at 0x%06X\n", address);
+            fclose(fp);
+            LWP_MutexLock(updateMutex);
+            updateSuccess = false;
+            updating = false;
+            LWP_MutexUnlock(updateMutex);
+            return NULL;
+        }
 
         while (retries-- && !flashed) {
+            writeFlashError = ERR_WRONGCRC; // reset before each transfer
             i2c_writeReadBuffer(FPGA_ADDR, CMD_WRITEFLASH, tempBuffer, 5 + FPGA_BLOCK_SIZE, &writeFlashError, 1, &error);
 
-            if (writeFlashError == ERR_NONE)
+            if (!error && writeFlashError == ERR_NONE) {
                 flashed = true;
-            else
-                printf("FPGA %06X: writeFlashError: %d\n", address, writeFlashError);
+            } else {
+                printf("FPGA %06X: i2cErr=%d flashErr=%d\n", address, error, writeFlashError);
+                usleep(10000); // 10 ms backoff for SPI sector erase / page program
+            }
         }
 
         if (!flashed) {
             fclose(fp);
-            i2c_writeBuffer(FPGA_ADDR, CMD_BOOTPAYLOAD, unlockBuffer, 8, &error);
-            usleep(100000);
             LWP_MutexLock(updateMutex);
             updateSuccess = false;
             updating = false;
@@ -338,13 +389,23 @@ static void* fpgaUpdateThread(void* arg) {
     }
     fclose(fp);
 
+    // 5. Boot new FPGA bitstream and poll until payload responds (up to 2 seconds)
     printf("FPGA booting payload\n");
     i2c_writeBuffer(FPGA_ADDR, CMD_BOOTPAYLOAD, unlockBuffer, 8, &error);
-    usleep(100000);
+
+    bool payloadReady = false;
+    for (int i = 0; i < 40; i++) {
+        usleep(50000); // 50 ms * 40 = 2.0 s max for ECP5 SPI reconfiguration
+        i2c_readBuffer(FPGA_ADDR, CMD_GETVER, &error, verBuffer, 3);
+        if (!error && verBuffer[0] == 0) {
+            payloadReady = true;
+            break;
+        }
+    }
 
     LWP_MutexLock(updateMutex);
     updating = false;
-    updateSuccess = true;
+    updateSuccess = payloadReady;
     LWP_MutexUnlock(updateMutex);
     return NULL;
 }
