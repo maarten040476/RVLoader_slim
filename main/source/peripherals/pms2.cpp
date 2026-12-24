@@ -111,8 +111,8 @@ namespace PMS2 {
         }
 
         //Check that the update file is for the right kind of PMS2
-        fread(magic, 1, sizeof(magic), fp);
-        if ((isLite() && memcmp(magic, PMS2LMagic, sizeof(magic))) || (!isLite() && memcmp(magic, PMS2Magic, sizeof(magic)))) {
+        if (fread(magic, 1, sizeof(magic), fp) != sizeof(magic) ||
+            (isLite() && memcmp(magic, PMS2LMagic, sizeof(magic))) || (!isLite() && memcmp(magic, PMS2Magic, sizeof(magic)))) {
             fclose(fp);
             LWP_MutexLock(updateMutex);
             updateSuccess = false;
@@ -121,28 +121,56 @@ namespace PMS2 {
             return NULL;
         }
 
+        //Check the file size before touching the PMS2
+        fseek(fp, 0, SEEK_END);
+        long fileLen = ftell(fp);
+        u32 size = (fileLen > (long)sizeof(magic)) ? (u32)fileLen - sizeof(magic) : 0;
+        if (size == 0 || (size % (PGM_BLOCK_SIZE + 2)) != 0) {
+            printf("PMS2 update failed: invalid file size\n");
+            fclose(fp);
+            LWP_MutexLock(updateMutex);
+            updateSuccess = false;
+            updating = false;
+            LWP_MutexUnlock(updateMutex);
+            return NULL;
+        }
+        fseek(fp, sizeof(magic), SEEK_SET); //Skip header
+
         printf("Reading version\n");
         i2c_readBuffer(curPMSAddress, CMD_GETVER, &error, verBuffer, 3);
+        if (error) {
+            printf("PMS2 not responding on I2C\n");
+            fclose(fp);
+            LWP_MutexLock(updateMutex);
+            updateSuccess = false;
+            updating = false;
+            LWP_MutexUnlock(updateMutex);
+            return NULL;
+        }
         version = verBuffer[1] | (verBuffer[2] << 8);
         minVer = (version & 0x0007);
-        majVer = ((version >> 13) & 0x1FFF);
-        printf("Currently running: %s (v%u.%u)\n", verBuffer[0] ? "bootloader" : "payload", majVer, minVer);
-        printf("Attempting to boot bootloader\n");
-        printf("PMS2 booting bootloader\n");
-        i2c_writeBuffer(curPMSAddress, CMD_BOOTBL, unlockBuffer, 4, &error);
-        printf("Waiting...\n");
-        usleep(100000);
-        printf("Reading version\n");
-        i2c_readBuffer(curPMSAddress, CMD_GETVER, &error, verBuffer, 3);
-        version = verBuffer[1] | (verBuffer[2] << 8);
-        minVer = (version & 0x0007);
-        majVer = ((version >> 13) & 0x1FFF);
+        majVer = ((version >> 3) & 0x1FFF);
         printf("Currently running: %s (v%u.%u)\n", verBuffer[0] ? "bootloader" : "payload", majVer, minVer);
 
-        //Read update file size
-        fseek(fp, 0, SEEK_END);
-        u32 size = ftell(fp) - sizeof(magic); //Skip header
-        fseek(fp, sizeof(magic), SEEK_SET); //Skip header
+        printf("PMS2 booting bootloader\n");
+        i2c_writeBuffer(curPMSAddress, CMD_BOOTBL, unlockBuffer, 4, &error);
+
+        //Wait until the bootloader answers (max 1 second)
+        bool inBootloader = false;
+        for (int i = 0; i < 20 && !inBootloader; i++) {
+            usleep(50000);
+            i2c_readBuffer(curPMSAddress, CMD_GETVER, &error, verBuffer, 3);
+            inBootloader = !error && verBuffer[0] == 1;
+        }
+        if (!inBootloader) {
+            printf("PMS2 failed to enter the bootloader\n");
+            fclose(fp);
+            LWP_MutexLock(updateMutex);
+            updateSuccess = false;
+            updating = false;
+            LWP_MutexUnlock(updateMutex);
+            return NULL;
+        }
 
         u32 tempSize = size;
         u32 flashedSize = 0;
@@ -155,22 +183,31 @@ namespace PMS2 {
             tempBuffer[0] = address & 0xFF;
             tempBuffer[1] = (address >> 8) & 0xFF;
             tempBuffer[2] = (address >> 16) & 0xFF;
-            fread(&tempBuffer[3], 1, PGM_BLOCK_SIZE + 2, fp);
+            if (fread(&tempBuffer[3], 1, PGM_BLOCK_SIZE + 2, fp) != (PGM_BLOCK_SIZE + 2)) {
+                printf("PMS2 update failed: file read error at %06X\n", address);
+                fclose(fp);
+                LWP_MutexLock(updateMutex);
+                updateSuccess = false;
+                updating = false;
+                LWP_MutexUnlock(updateMutex);
+                return NULL;
+            }
             //i2c_writeBuffer(curPMSAddress, CMD_WRITEFLASH, tempBuffer, 5 + PGM_BLOCK_SIZE, &error);
             while (retries-- && !flashed) {
+                writeFlashError = ERR_WRONGCRC; //a NACK must not look like success
                 i2c_writeReadBuffer(curPMSAddress, CMD_WRITEFLASH, tempBuffer, 5 + PGM_BLOCK_SIZE, &writeFlashError, 1, &error);
 
-                if (writeFlashError == ERR_NONE)
+                if (!error && writeFlashError == ERR_NONE) {
                     flashed = true;
-                else
-                    printf("%06X: writeFlashError: %d\n", address, writeFlashError);
+                } else {
+                    printf("%06X: i2cErr=%d flashErr=%d\n", address, error, writeFlashError);
+                    usleep(10000);
+                }
             }
 
             if (!flashed) {
+                //Stay in the bootloader: the application is only partly written
                 fclose(fp);
-                printf("PMS2 booting payload\n");
-                i2c_writeBuffer(curPMSAddress, CMD_BOOTPAYLOAD, unlockBuffer, 4, &error);
-                usleep(100000);
                 LWP_MutexLock(updateMutex);
                 updateSuccess = false;
                 updating = false;
@@ -190,11 +227,18 @@ namespace PMS2 {
 
         printf("PMS2 booting payload\n");
         i2c_writeBuffer(curPMSAddress, CMD_BOOTPAYLOAD, unlockBuffer, 4, &error);
-        usleep(100000);
+
+        //Wait until the application answers (max 2 seconds)
+        bool payloadReady = false;
+        for (int i = 0; i < 40 && !payloadReady; i++) {
+            usleep(50000);
+            i2c_readBuffer(curPMSAddress, CMD_GETVER, &error, verBuffer, 3);
+            payloadReady = !error && verBuffer[0] == 0;
+        }
 
         LWP_MutexLock(updateMutex);
         updating = false;
-        updateSuccess = true;
+        updateSuccess = payloadReady;
         LWP_MutexUnlock(updateMutex);
         return NULL;
     }
