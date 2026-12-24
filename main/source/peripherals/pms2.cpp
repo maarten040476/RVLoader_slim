@@ -18,7 +18,7 @@
 #define PMS2_PAYLOAD_ADDR 0x2000UL
 
 #define FPGA_BLOCK_SIZE 0x100UL     //256 bytes per SPI flash page
-#define FPGA_PAYLOAD_ADDR 0x100000UL
+#define FPGA_PAYLOAD_ADDR 0x000000UL
 
 #define CMD_GETVER              0x00
 #define CMD_BOOTBL              0x01
