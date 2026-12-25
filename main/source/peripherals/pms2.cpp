@@ -66,6 +66,10 @@
 
 #define PMS_FLASH_RETRIES       20
 
+//I2C delay in us: 10 is normal, lower is faster
+#define I2C_DELAY_NORMAL        10
+#define I2C_DELAY_FPGAUPDATE    4
+
 #define PMS_POLLUPDATE_TIMEOUT  200
 
 #define STACKSIZE 8192
@@ -454,6 +458,16 @@ static void* fpgaUpdateThread(void* arg) {
     return NULL;
 }
 
+//Faster I2C, only during the FPGA update
+static void* fpgaUpdateFast(void* arg) {
+    u64 start = gettime();
+    i2c_setDelay(I2C_DELAY_FPGAUPDATE);
+    fpgaUpdateThread(arg);
+    i2c_setDelay(I2C_DELAY_NORMAL);
+    printf("FPGA update took %u ms\n", (u32)diff_msec(start, gettime()));
+    return NULL;
+}
+
 void startFPGAUpdate(std::string path) {
     if (!updateMutex)
         LWP_MutexInit(&updateMutex, false);
@@ -472,7 +486,7 @@ void startFPGAUpdate(std::string path) {
         updateThreadStack = (u8 *)memalign(32, STACKSIZE);
 
     printf("Starting FPGA update thread\n");
-    LWP_CreateThread(&updateThreadHandle, fpgaUpdateThread, NULL, updateThreadStack, STACKSIZE, 30);
+    LWP_CreateThread(&updateThreadHandle, fpgaUpdateFast, NULL, updateThreadStack, STACKSIZE, 30);
 }
 
 float getFPGAVer() {
