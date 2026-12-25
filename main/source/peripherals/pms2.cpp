@@ -66,9 +66,9 @@
 
 #define PMS_FLASH_RETRIES       20
 
-//I2C delay in us: 10 is normal, lower is faster
+//I2C delay in us: 10 is normal, lower is faster (only used during updates)
 #define I2C_DELAY_NORMAL        10
-#define I2C_DELAY_FPGAUPDATE    4
+#define I2C_DELAY_UPDATE    4
 
 #define PMS_POLLUPDATE_TIMEOUT  200
 
@@ -274,6 +274,16 @@ namespace PMS2 {
         return temp;
     }
 
+    //Faster I2C, only during the PMS2/PIC update
+    static void* pmsUpdateFast(void* arg) {
+        u64 start = gettime();
+        i2c_setDelay(I2C_DELAY_UPDATE);
+        updateThread(arg);
+        i2c_setDelay(I2C_DELAY_NORMAL);
+        printf("PMS2 update took %u ms\n", (u32)diff_msec(start, gettime()));
+        return NULL;
+    }
+
     void startUpdate(std::string path) {
         if (!updateMutex)
             LWP_MutexInit(&updateMutex, false);
@@ -292,7 +302,7 @@ namespace PMS2 {
             updateThreadStack = (u8 *)memalign(32, STACKSIZE);
 
         printf("Starting PMS2 update thread\n");
-        LWP_CreateThread(&updateThreadHandle, updateThread, NULL, updateThreadStack, STACKSIZE, 30);
+        LWP_CreateThread(&updateThreadHandle, pmsUpdateFast, NULL, updateThreadStack, STACKSIZE, 30);
     }
 
 static void* fpgaUpdateThread(void* arg) {
@@ -461,7 +471,7 @@ static void* fpgaUpdateThread(void* arg) {
 //Faster I2C, only during the FPGA update
 static void* fpgaUpdateFast(void* arg) {
     u64 start = gettime();
-    i2c_setDelay(I2C_DELAY_FPGAUPDATE);
+    i2c_setDelay(I2C_DELAY_UPDATE);
     fpgaUpdateThread(arg);
     i2c_setDelay(I2C_DELAY_NORMAL);
     printf("FPGA update took %u ms\n", (u32)diff_msec(start, gettime()));
