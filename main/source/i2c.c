@@ -6,9 +6,10 @@
 #include "gpio.h"
 #include "i2c.h"
 
-#define I2C_DELAY       10
-#define I2C_CSTRDELAY   10
-#define I2C_HALFDELAY (I2C_DELAY >> 1)
+static volatile u32 _i2cDelay = 10;    //us, changed with i2c_setDelay()
+#define I2C_DELAY       _i2cDelay
+#define I2C_CSTRDELAY   _i2cDelay
+#define I2C_HALFDELAY   (_i2cDelay >> 1)
 
 static u8 _i2cMode = I2C_MODE_PUSHPULL;
 static mutex_t _i2cMutex = 0;
@@ -140,6 +141,10 @@ inline void i2c_setSCLDir(u8 dir) {
 
 }
 #endif
+
+void i2c_setDelay(u32 us) {
+    _i2cDelay = us;
+}
 
 void i2c_setMode(u8 mode) {
     _i2cMode = mode;
