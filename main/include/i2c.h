@@ -24,6 +24,7 @@ void i2c_setSCL(u8 s);
 void i2c_setSDA(u8 s);
 u8 i2c_getSDA(void);
 void i2c_setMode(u8 mode);
+void i2c_setDelay(u32 us);
 void i2c_init(void);
 void i2c_deinit(void);
 void i2c_start(void);
