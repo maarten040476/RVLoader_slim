@@ -6,6 +6,10 @@ require 'scripts/topbarcmd'
 require 'scripts/menuSystem'
 require 'scripts/settingsMenu'
 
+--Options not shown for PICSLIM (their values in the PIC stay unchanged)
+--To show one again, remove it from this list
+local PICSLIM_HIDDEN = {pwrBtnType = true, pwrBtnPol = true, statLEDType = true}
+
 powerSettings = class(SettingsMenu)
 fanCalibrationMenu = class(SettingsMenu)
 
@@ -34,30 +38,34 @@ function powerSettings:init(font, lineHeight, columnWidth, sideMargin)
 
     self.pms2Version = PMS2.getVer()
     self.pms2InitVersion = PMS2.getVer()
+    --PICSLIM has all options, whatever version it reports
+    self.allOptions = PMS2.NAME == "PICSLIM" or self.pms2InitVersion >= 1.2
+    self.hidden = PMS2.NAME == "PICSLIM" and PICSLIM_HIDDEN or {}
 
     if PMS2.isLite() then
-        if self.pms2InitVersion >= 1.2 then
+        if self.allOptions then
             self.selectionEnum = enum({"chgCurrent", "termCurrent", "preCurrent", "chargeVoltage", "TREG", "pwrBtnType", "pwrBtnPol", "statLEDType", "statLEDIntensity", "fanMin", "fanMax", "PIDTarget", "PIDkP", "PIDkI", "PIDkD", "runFanCalibration", "saveConfig", "firmwareUpdate", "shippingMode"})
         else
             self.selectionEnum = enum({"chgCurrent", "termCurrent", "preCurrent", "chargeVoltage", "TREG", "pwrBtnType", "pwrBtnPol", "statLEDType", "saveConfig", "firmwareUpdate", "shippingMode"})
         end
     else
-        if self.pms2InitVersion >= 1.2 then
+        if self.allOptions then
             self.selectionEnum = enum({"batCapacity", "chgCurrent", "termCurrent", "preCurrent", "chargeVoltage", "TREG", "pwrBtnType", "pwrBtnPol", "statLEDType", "statLEDIntensity", "fanMin", "fanMax", "PIDTarget", "PIDkP", "PIDkI", "PIDkD", "runFanCalibration", "saveConfig", "firmwareUpdate", "shippingMode"})
         else
             self.selectionEnum = enum({"batCapacity", "chgCurrent", "termCurrent", "preCurrent", "chargeVoltage", "TREG", "pwrBtnType", "pwrBtnPol", "statLEDType", "saveConfig", "firmwareUpdate", "shippingMode"})
         end
     end
-    if self.hasFPGA then
-        local names = {}
-        for i = 1, self.selectionEnum.size do
-            table.insert(names, self.selectionEnum[i].name)
-            if self.selectionEnum[i].name == "firmwareUpdate" then
-                table.insert(names, "fpgaUpdate")
-            end
+    local names = {}
+    for i = 1, self.selectionEnum.size do
+        local name = self.selectionEnum[i].name
+        if not self.hidden[name] then
+            table.insert(names, name)
         end
-        self.selectionEnum = enum(names)
+        if name == "firmwareUpdate" and self.hasFPGA then
+            table.insert(names, "fpgaUpdate")
+        end
     end
+    self.selectionEnum = enum(names)
     self.selected = self.selectionEnum[1]
 
     self.batteryCapacity = PMS2.getBatDesignCapacity()
@@ -68,7 +76,7 @@ function powerSettings:init(font, lineHeight, columnWidth, sideMargin)
     self.TREG = PMS2.getTREG()
     self.conf0 = PMS2.getConf0()
     self.LEDIntensity = PMS2.getLEDIntensity()
-    if self.pms2InitVersion >= 1.2 then
+    if self.allOptions then
         self.fanRange = PMS2.getFanRange()
         self.fankP = PMS2.getFanPIDkP()
         self.fankI = PMS2.getFanPIDkI()
@@ -85,7 +93,7 @@ function powerSettings:init(font, lineHeight, columnWidth, sideMargin)
     self.oldConf0 = self.conf0
     self.oldLEDIntensity = self.LEDIntensity
     self.oldVersion = self.pms2Version
-    if self.pms2InitVersion >= 1.2 then
+    if self.allOptions then
         self.fanOldRange = PMS2.getFanRange()
         self.oldkP = self.fankP
         self.oldkI = self.fankI
@@ -174,30 +182,36 @@ function powerSettings:draw(onFocus)
     self.menuSystem:printLineValue(self.TREG .. " °C", self.TREG ~= self.oldTREG)
 
     self.menuSystem:addSpacer("Misc settings")
-    self.menuSystem:printLine("Power button type:", self.selected.id)
-    if (self.conf0 & PMS2.PWR_BTN_TYPE) == PMS2.PWR_BTN_MOMEN then
-        self.menuSystem:printLineValue("Momentary", ((self.conf0 ~ self.oldConf0) & PMS2.PWR_BTN_TYPE) ~= 0)
-    else
-        self.menuSystem:printLineValue("Toggle", ((self.conf0 ~ self.oldConf0) & PMS2.PWR_BTN_TYPE) ~= 0)
+    if not self.hidden.pwrBtnType then
+        self.menuSystem:printLine("Power button type:", self.selected.id)
+        if (self.conf0 & PMS2.PWR_BTN_TYPE) == PMS2.PWR_BTN_MOMEN then
+            self.menuSystem:printLineValue("Momentary", ((self.conf0 ~ self.oldConf0) & PMS2.PWR_BTN_TYPE) ~= 0)
+        else
+            self.menuSystem:printLineValue("Toggle", ((self.conf0 ~ self.oldConf0) & PMS2.PWR_BTN_TYPE) ~= 0)
+        end
     end
-    self.menuSystem:printLine("Power button polarity:", self.selected.id)
-    if (self.conf0 & PMS2.PWR_BTN_POLARITY) == PMS2.PWR_BTN_ACTLOW then
-        self.menuSystem:printLineValue("Active low", ((self.conf0 ~ self.oldConf0) & PMS2.PWR_BTN_POLARITY) ~= 0)
-    else
-        self.menuSystem:printLineValue("Active high", ((self.conf0 ~ self.oldConf0) & PMS2.PWR_BTN_POLARITY) ~= 0)
+    if not self.hidden.pwrBtnPol then
+        self.menuSystem:printLine("Power button polarity:", self.selected.id)
+        if (self.conf0 & PMS2.PWR_BTN_POLARITY) == PMS2.PWR_BTN_ACTLOW then
+            self.menuSystem:printLineValue("Active low", ((self.conf0 ~ self.oldConf0) & PMS2.PWR_BTN_POLARITY) ~= 0)
+        else
+            self.menuSystem:printLineValue("Active high", ((self.conf0 ~ self.oldConf0) & PMS2.PWR_BTN_POLARITY) ~= 0)
+        end
     end
-    self.menuSystem:printLine("Status LED type:", self.selected.id)
-    if (self.conf0 & PMS2.STAT_LED_TYPE) == PMS2.STAT_LED_STD then
-        self.menuSystem:printLineValue("Standard", ((self.conf0 ~ self.oldConf0) & PMS2.STAT_LED_TYPE) ~= 0)
-    elseif self.pms2InitVersion < 1.2 then
-        self.menuSystem:printLineValue("Addressable", ((self.conf0 ~ self.oldConf0) & PMS2.STAT_LED_TYPE) ~= 0)
-    elseif (self.conf0 & PMS2.STAT_LED_TYPE) == PMS2.STAT_LED_WSD then
-        self.menuSystem:printLineValue("Addressable type D", ((self.conf0 ~ self.oldConf0) & PMS2.STAT_LED_TYPE) ~= 0)
-    elseif (self.conf0 & PMS2.STAT_LED_TYPE) == PMS2.STAT_LED_WSB then
-        self.menuSystem:printLineValue("Addressable type B", ((self.conf0 ~ self.oldConf0) & PMS2.STAT_LED_TYPE) ~= 0)
+    if not self.hidden.statLEDType then
+        self.menuSystem:printLine("Status LED type:", self.selected.id)
+        if (self.conf0 & PMS2.STAT_LED_TYPE) == PMS2.STAT_LED_STD then
+            self.menuSystem:printLineValue("Standard", ((self.conf0 ~ self.oldConf0) & PMS2.STAT_LED_TYPE) ~= 0)
+        elseif self.pms2InitVersion < 1.2 then
+            self.menuSystem:printLineValue("Addressable", ((self.conf0 ~ self.oldConf0) & PMS2.STAT_LED_TYPE) ~= 0)
+        elseif (self.conf0 & PMS2.STAT_LED_TYPE) == PMS2.STAT_LED_WSD then
+            self.menuSystem:printLineValue("Addressable type D", ((self.conf0 ~ self.oldConf0) & PMS2.STAT_LED_TYPE) ~= 0)
+        elseif (self.conf0 & PMS2.STAT_LED_TYPE) == PMS2.STAT_LED_WSB then
+            self.menuSystem:printLineValue("Addressable type B", ((self.conf0 ~ self.oldConf0) & PMS2.STAT_LED_TYPE) ~= 0)
+        end
     end
 
-    if self.pms2InitVersion >= 1.2 then
+    if self.allOptions then
         self.menuSystem:printLine("Status LED intensity:", self.selected.id)
         self.menuSystem:printLineValue(string.format("%u", self.LEDIntensity), self.LEDIntensity ~= self.oldLEDIntensity)
         self.menuSystem:addSpacer("Fan")
@@ -304,7 +318,7 @@ function powerSettings:handleInputs(onFocus)
             PMS2.setChargeVoltage(self.chargeVoltage)
             PMS2.setTREG(self.TREG)
             PMS2.setConf0(self.conf0)
-            if self.pms2InitVersion >= 1.2 then
+            if self.allOptions then
                 PMS2.setLEDIntensity(self.LEDIntensity)
                 PMS2.setFanPIDkP(self.fankP)
                 PMS2.setFanPIDkI(self.fankI)
@@ -325,7 +339,7 @@ function powerSettings:handleInputs(onFocus)
             self.oldChargeVoltage = self.chargeVoltage
             self.oldTREG = self.TREG
             self.oldConf0 = self.conf0
-            if self.pms2InitVersion >= 1.2 then
+            if self.allOptions then
                 self.oldLEDIntensity = self.LEDIntensity
                 self.fanOldRange = PMS2.getFanRange()
                 self.oldkP = self.fankP
