@@ -14,7 +14,7 @@
 //Your PIC (I2C slave)
 #define PICSLIM_ADDR  (0x22 << 1)
 //First 8 bytes of the PIC update file
-#define PICSLIM_MAGIC "PMS2 4LT"
+#define PICSLIM_MAGIC "PIC_SLIM"
 
 #define PGM_BLOCK_SIZE  0x80UL      //bytes
 #define PMS2_PAYLOAD_ADDR 0x2000UL

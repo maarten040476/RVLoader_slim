@@ -23,6 +23,10 @@ function statusSettings:draw(onFocus)
         self.menuSystem:printLine("MX-Chip detected")
     end
 
+    if FPGASLIM.isConnected() then
+        self.menuSystem:printLine("FPGASLIM detected")
+    end
+
     if PMS2.isConnected() then
         local chargeStatus = PMS2.getChargeStatus()
 
