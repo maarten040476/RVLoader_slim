@@ -236,7 +236,7 @@ function powerSettings:draw(onFocus)
     self.menuSystem:printLine("Save config", self.selected.id)
 
     self.menuSystem:addSpacer("Firmware settings")
-    self.menuSystem:printLine("Firmware update", self.selected.id)
+    self.menuSystem:printLine(PMS2.NAME and "PIC firmware update" or "Firmware update", self.selected.id)
     if self.hasFPGA then
         self.menuSystem:printLine("FPGA firmware update", self.selected.id)
     end
