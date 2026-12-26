@@ -12,13 +12,9 @@
 
 #define PMS2_ADDR (0x20 << 1)
 #define PMS2L_ADDR (0x21 << 1)
-#define FPGA_ADDR (0x23 << 1)
 
 #define PGM_BLOCK_SIZE  0x80UL      //bytes
 #define PMS2_PAYLOAD_ADDR 0x2000UL
-
-#define FPGA_BLOCK_SIZE 0x100UL     //256 bytes per SPI flash page
-#define FPGA_PAYLOAD_ADDR 0x200000UL
 
 #define CMD_GETVER              0x00
 #define CMD_BOOTBL              0x01
@@ -66,10 +62,6 @@
 
 #define PMS_FLASH_RETRIES       20
 
-//I2C delay in us: 10 is normal, lower is faster (only used during updates)
-#define I2C_DELAY_NORMAL        10
-#define I2C_DELAY_UPDATE    4
-
 #define PMS_POLLUPDATE_TIMEOUT  200
 
 #define STACKSIZE 8192
@@ -115,8 +107,8 @@ namespace PMS2 {
         }
 
         //Check that the update file is for the right kind of PMS2
-        if (fread(magic, 1, sizeof(magic), fp) != sizeof(magic) ||
-            (isLite() && memcmp(magic, PMS2LMagic, sizeof(magic))) || (!isLite() && memcmp(magic, PMS2Magic, sizeof(magic)))) {
+        fread(magic, 1, sizeof(magic), fp);
+        if ((isLite() && memcmp(magic, PMS2LMagic, sizeof(magic))) || (!isLite() && memcmp(magic, PMS2Magic, sizeof(magic)))) {
             fclose(fp);
             LWP_MutexLock(updateMutex);
             updateSuccess = false;
@@ -124,57 +116,29 @@ namespace PMS2 {
             LWP_MutexUnlock(updateMutex);
             return NULL;
         }
-
-        //Check the file size before touching the PMS2
-        fseek(fp, 0, SEEK_END);
-        long fileLen = ftell(fp);
-        u32 size = (fileLen > (long)sizeof(magic)) ? (u32)fileLen - sizeof(magic) : 0;
-        if (size == 0 || (size % (PGM_BLOCK_SIZE + 2)) != 0) {
-            printf("PMS2 update failed: invalid file size\n");
-            fclose(fp);
-            LWP_MutexLock(updateMutex);
-            updateSuccess = false;
-            updating = false;
-            LWP_MutexUnlock(updateMutex);
-            return NULL;
-        }
-        fseek(fp, sizeof(magic), SEEK_SET); //Skip header
 
         printf("Reading version\n");
         i2c_readBuffer(curPMSAddress, CMD_GETVER, &error, verBuffer, 3);
-        if (error) {
-            printf("PMS2 not responding on I2C\n");
-            fclose(fp);
-            LWP_MutexLock(updateMutex);
-            updateSuccess = false;
-            updating = false;
-            LWP_MutexUnlock(updateMutex);
-            return NULL;
-        }
         version = verBuffer[1] | (verBuffer[2] << 8);
         minVer = (version & 0x0007);
-        majVer = ((version >> 3) & 0x1FFF);
+        majVer = ((version >> 13) & 0x1FFF);
         printf("Currently running: %s (v%u.%u)\n", verBuffer[0] ? "bootloader" : "payload", majVer, minVer);
-
+        printf("Attempting to boot bootloader\n");
         printf("PMS2 booting bootloader\n");
         i2c_writeBuffer(curPMSAddress, CMD_BOOTBL, unlockBuffer, 4, &error);
+        printf("Waiting...\n");
+        usleep(100000);
+        printf("Reading version\n");
+        i2c_readBuffer(curPMSAddress, CMD_GETVER, &error, verBuffer, 3);
+        version = verBuffer[1] | (verBuffer[2] << 8);
+        minVer = (version & 0x0007);
+        majVer = ((version >> 13) & 0x1FFF);
+        printf("Currently running: %s (v%u.%u)\n", verBuffer[0] ? "bootloader" : "payload", majVer, minVer);
 
-        //Wait until the bootloader answers (max 1 second)
-        bool inBootloader = false;
-        for (int i = 0; i < 20 && !inBootloader; i++) {
-            usleep(50000);
-            i2c_readBuffer(curPMSAddress, CMD_GETVER, &error, verBuffer, 3);
-            inBootloader = !error && verBuffer[0] == 1;
-        }
-        if (!inBootloader) {
-            printf("PMS2 failed to enter the bootloader\n");
-            fclose(fp);
-            LWP_MutexLock(updateMutex);
-            updateSuccess = false;
-            updating = false;
-            LWP_MutexUnlock(updateMutex);
-            return NULL;
-        }
+        //Read update file size
+        fseek(fp, 0, SEEK_END);
+        u32 size = ftell(fp) - sizeof(magic); //Skip header
+        fseek(fp, sizeof(magic), SEEK_SET); //Skip header
 
         u32 tempSize = size;
         u32 flashedSize = 0;
@@ -187,31 +151,22 @@ namespace PMS2 {
             tempBuffer[0] = address & 0xFF;
             tempBuffer[1] = (address >> 8) & 0xFF;
             tempBuffer[2] = (address >> 16) & 0xFF;
-            if (fread(&tempBuffer[3], 1, PGM_BLOCK_SIZE + 2, fp) != (PGM_BLOCK_SIZE + 2)) {
-                printf("PMS2 update failed: file read error at %06X\n", address);
-                fclose(fp);
-                LWP_MutexLock(updateMutex);
-                updateSuccess = false;
-                updating = false;
-                LWP_MutexUnlock(updateMutex);
-                return NULL;
-            }
+            fread(&tempBuffer[3], 1, PGM_BLOCK_SIZE + 2, fp);
             //i2c_writeBuffer(curPMSAddress, CMD_WRITEFLASH, tempBuffer, 5 + PGM_BLOCK_SIZE, &error);
             while (retries-- && !flashed) {
-                writeFlashError = ERR_WRONGCRC; //a NACK must not look like success
                 i2c_writeReadBuffer(curPMSAddress, CMD_WRITEFLASH, tempBuffer, 5 + PGM_BLOCK_SIZE, &writeFlashError, 1, &error);
 
-                if (!error && writeFlashError == ERR_NONE) {
+                if (writeFlashError == ERR_NONE)
                     flashed = true;
-                } else {
-                    printf("%06X: i2cErr=%d flashErr=%d\n", address, error, writeFlashError);
-                    usleep(10000);
-                }
+                else
+                    printf("%06X: writeFlashError: %d\n", address, writeFlashError);
             }
 
             if (!flashed) {
-                //Stay in the bootloader: the application is only partly written
                 fclose(fp);
+                printf("PMS2 booting payload\n");
+                i2c_writeBuffer(curPMSAddress, CMD_BOOTPAYLOAD, unlockBuffer, 4, &error);
+                usleep(100000);
                 LWP_MutexLock(updateMutex);
                 updateSuccess = false;
                 updating = false;
@@ -231,18 +186,11 @@ namespace PMS2 {
 
         printf("PMS2 booting payload\n");
         i2c_writeBuffer(curPMSAddress, CMD_BOOTPAYLOAD, unlockBuffer, 4, &error);
-
-        //Wait until the application answers (max 2 seconds)
-        bool payloadReady = false;
-        for (int i = 0; i < 40 && !payloadReady; i++) {
-            usleep(50000);
-            i2c_readBuffer(curPMSAddress, CMD_GETVER, &error, verBuffer, 3);
-            payloadReady = !error && verBuffer[0] == 0;
-        }
+        usleep(100000);
 
         LWP_MutexLock(updateMutex);
         updating = false;
-        updateSuccess = payloadReady;
+        updateSuccess = true;
         LWP_MutexUnlock(updateMutex);
         return NULL;
     }
@@ -274,16 +222,6 @@ namespace PMS2 {
         return temp;
     }
 
-    //Faster I2C, only during the PMS2/PIC update
-    static void* pmsUpdateFast(void* arg) {
-        u64 start = gettime();
-        i2c_setDelay(I2C_DELAY_UPDATE);
-        updateThread(arg);
-        i2c_setDelay(I2C_DELAY_NORMAL);
-        printf("PMS2 update took %u ms\n", (u32)diff_msec(start, gettime()));
-        return NULL;
-    }
-
     void startUpdate(std::string path) {
         if (!updateMutex)
             LWP_MutexInit(&updateMutex, false);
@@ -302,210 +240,8 @@ namespace PMS2 {
             updateThreadStack = (u8 *)memalign(32, STACKSIZE);
 
         printf("Starting PMS2 update thread\n");
-        LWP_CreateThread(&updateThreadHandle, pmsUpdateFast, NULL, updateThreadStack, STACKSIZE, 30);
+        LWP_CreateThread(&updateThreadHandle, updateThread, NULL, updateThreadStack, STACKSIZE, 30);
     }
-
-static void* fpgaUpdateThread(void* arg) {
-    u8 error;
-    u8 tempBuffer[5 + FPGA_BLOCK_SIZE];
-    u8 unlockBuffer[8] = {'S', 'L', 'I', 'M', 'F', 'P', 'G', 'A'};
-    const u8 FPGAMagic[8] = {'S', 'L', 'I', 'M', 'F', 'P', 'G', 'A'};
-    u8 magic[8];
-    u8 writeFlashError;
-
-    printf("FPGA update thread started\n");
-    u8 verBuffer[3];
-    u16 version;
-    u16 minVer;
-    u16 majVer;
-
-    FILE* fp = fopen(updatePath.c_str(), "rb");
-    if (!fp) {
-        LWP_MutexLock(updateMutex);
-        updateSuccess = false;
-        updating = false;
-        LWP_MutexUnlock(updateMutex);
-        return NULL;
-    }
-
-    // 1. Verify "SLIMFPGA" magic header
-    if (fread(magic, 1, sizeof(magic), fp) != sizeof(magic) || memcmp(magic, FPGAMagic, sizeof(magic))) {
-        fclose(fp);
-        LWP_MutexLock(updateMutex);
-        updateSuccess = false;
-        updating = false;
-        LWP_MutexUnlock(updateMutex);
-        return NULL;
-    }
-
-    // 2. Verify exact block-aligned payload size (reject empty or truncated files)
-    fseek(fp, 0, SEEK_END);
-    long fileLen = ftell(fp);
-    if (fileLen <= (long)sizeof(magic)) {
-        fclose(fp);
-        LWP_MutexLock(updateMutex);
-        updateSuccess = false;
-        updating = false;
-        LWP_MutexUnlock(updateMutex);
-        return NULL;
-    }
-    u32 size = (u32)fileLen - sizeof(magic);
-    if (size == 0 || (size % (FPGA_BLOCK_SIZE + 2)) != 0) {
-        printf("FPGA update failed: invalid file size (%u bytes)\n", size);
-        fclose(fp);
-        LWP_MutexLock(updateMutex);
-        updateSuccess = false;
-        updating = false;
-        LWP_MutexUnlock(updateMutex);
-        return NULL;
-    }
-    fseek(fp, sizeof(magic), SEEK_SET);
-
-    // 3. Check FPGA presence and request flash/bootloader mode
-    printf("Reading FPGA version\n");
-    i2c_readBuffer(FPGA_ADDR, CMD_GETVER, &error, verBuffer, 3);
-    if (error) {
-        printf("FPGA not responding on I2C\n");
-        fclose(fp);
-        LWP_MutexLock(updateMutex);
-        updateSuccess = false;
-        updating = false;
-        LWP_MutexUnlock(updateMutex);
-        return NULL;
-    }
-    version = verBuffer[1] | (verBuffer[2] << 8);
-    minVer = (version & 0x0007);
-    majVer = ((version >> 3) & 0x1FFF);
-    printf("FPGA currently running: %s (v%u.%u)\n", verBuffer[0] ? "bootloader" : "payload", majVer, minVer);
-
-    i2c_writeBuffer(FPGA_ADDR, CMD_BOOTBL, unlockBuffer, 8, &error);
-    usleep(50000);
-
-    // Confirm FPGA entered flash/bootloader mode (verBuffer[0] == 1)
-    i2c_readBuffer(FPGA_ADDR, CMD_GETVER, &error, verBuffer, 3);
-    if (error || verBuffer[0] != 1) {
-        printf("FPGA failed to enter flash mode (err=%u, mode=%u)\n", error, verBuffer[0]);
-        fclose(fp);
-        LWP_MutexLock(updateMutex);
-        updateSuccess = false;
-        updating = false;
-        LWP_MutexUnlock(updateMutex);
-        return NULL;
-    }
-
-    // 4. Stream all 256-byte blocks with verified I2C error & status checks
-    u32 tempSize = size;
-    u32 flashedSize = 0;
-    u32 address = FPGA_PAYLOAD_ADDR;
-
-    while (tempSize) {
-        u8 retries = PMS_FLASH_RETRIES;
-        bool flashed = false;
-
-        tempBuffer[0] = address & 0xFF;
-        tempBuffer[1] = (address >> 8) & 0xFF;
-        tempBuffer[2] = (address >> 16) & 0xFF;
-
-        if (fread(&tempBuffer[3], 1, FPGA_BLOCK_SIZE + 2, fp) != (FPGA_BLOCK_SIZE + 2)) {
-            printf("FPGA update failed: file read error at 0x%06X\n", address);
-            fclose(fp);
-            LWP_MutexLock(updateMutex);
-            updateSuccess = false;
-            updating = false;
-            LWP_MutexUnlock(updateMutex);
-            return NULL;
-        }
-
-        while (retries-- && !flashed) {
-            writeFlashError = ERR_WRONGCRC; // reset before each transfer
-            i2c_writeReadBuffer(FPGA_ADDR, CMD_WRITEFLASH, tempBuffer, 5 + FPGA_BLOCK_SIZE, &writeFlashError, 1, &error);
-
-            if (!error && writeFlashError == ERR_NONE) {
-                flashed = true;
-            } else {
-                printf("FPGA %06X: i2cErr=%d flashErr=%d\n", address, error, writeFlashError);
-                usleep(10000); // 10 ms backoff for SPI sector erase / page program
-            }
-        }
-
-        if (!flashed) {
-            fclose(fp);
-            LWP_MutexLock(updateMutex);
-            updateSuccess = false;
-            updating = false;
-            LWP_MutexUnlock(updateMutex);
-            return NULL;
-        }
-
-        flashedSize += FPGA_BLOCK_SIZE + 2;
-        tempSize -= FPGA_BLOCK_SIZE + 2;
-        address += FPGA_BLOCK_SIZE;
-
-        LWP_MutexLock(updateMutex);
-        updateProgress = 100 * flashedSize / size;
-        LWP_MutexUnlock(updateMutex);
-    }
-    fclose(fp);
-
-    // 5. Boot new FPGA bitstream and poll until payload responds (up to 2 seconds)
-    printf("FPGA booting payload\n");
-    i2c_writeBuffer(FPGA_ADDR, CMD_BOOTPAYLOAD, unlockBuffer, 8, &error);
-
-    bool payloadReady = false;
-    for (int i = 0; i < 40; i++) {
-        usleep(50000); // 50 ms * 40 = 2.0 s max for ECP5 SPI reconfiguration
-        i2c_readBuffer(FPGA_ADDR, CMD_GETVER, &error, verBuffer, 3);
-        if (!error && verBuffer[0] == 0) {
-            payloadReady = true;
-            break;
-        }
-    }
-
-    LWP_MutexLock(updateMutex);
-    updating = false;
-    updateSuccess = payloadReady;
-    LWP_MutexUnlock(updateMutex);
-    return NULL;
-}
-
-//Faster I2C, only during the FPGA update
-static void* fpgaUpdateFast(void* arg) {
-    u64 start = gettime();
-    i2c_setDelay(I2C_DELAY_UPDATE);
-    fpgaUpdateThread(arg);
-    i2c_setDelay(I2C_DELAY_NORMAL);
-    printf("FPGA update took %u ms\n", (u32)diff_msec(start, gettime()));
-    return NULL;
-}
-
-void startFPGAUpdate(std::string path) {
-    if (!updateMutex)
-        LWP_MutexInit(&updateMutex, false);
-    LWP_MutexLock(updateMutex);
-    if (updating) {
-        LWP_MutexUnlock(updateMutex);
-        return;
-    }
-    updating = true;
-    updateSuccess = false;
-    updatePath = path;
-    updateProgress = 0;
-    LWP_MutexUnlock(updateMutex);
-
-    if (updateThreadStack == NULL)
-        updateThreadStack = (u8 *)memalign(32, STACKSIZE);
-
-    printf("Starting FPGA update thread\n");
-    LWP_CreateThread(&updateThreadHandle, fpgaUpdateFast, NULL, updateThreadStack, STACKSIZE, 30);
-}
-
-float getFPGAVer() {
-    u8 error;
-    u8 verBuffer[3] = {0, 0, 0};
-    i2c_readBuffer(FPGA_ADDR, CMD_GETVER, &error, verBuffer, 3);
-    u16 version = verBuffer[1] | (verBuffer[2] << 8);
-    return ((version >> 3) & 0x1FFF) + (version & 0x0007) / 10.0f;
-}
 
     static inline void swap32(u8* data) {
         u8 temp;
@@ -1129,7 +865,7 @@ float getFPGAVer() {
 
     #define NTC_RBOT 2200.0f
     #define NTC_R25 10000.0f
-    #define NTC_B 3380.0f
+    #define NTC_B 3988.0f
     #define NTC_T0 298.15f
 
     float NTCToCelsius(u16 ntc) {

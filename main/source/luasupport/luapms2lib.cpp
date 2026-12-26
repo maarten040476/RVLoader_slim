@@ -61,30 +61,6 @@ static int lua_PMS2_startUpdate(lua_State* L) {
 }
 
 
-static int lua_PMS2_startFPGAUpdate(lua_State* L) {
-    int argc = lua_gettop(L);
-    if (argc != 1) {
-        return luaL_error(L, "wrong number of arguments");
-    }
-
-    PMS2::startFPGAUpdate(luaL_checkstring(L, 1));
-
-    return 0;
-}
-
-
-static int lua_PMS2_getFPGAVer(lua_State* L) {
-    int argc = lua_gettop(L);
-    if (argc != 0) {
-        return luaL_error(L, "wrong number of arguments");
-    }
-
-    lua_pushnumber(L, PMS2::getFPGAVer());
-
-    return 1;
-}
-
-
 static int lua_PMS2_isConnected(lua_State* L) {
     int argc = lua_gettop(L);
     if (argc != 0) {
@@ -95,7 +71,6 @@ static int lua_PMS2_isConnected(lua_State* L) {
 
     return 1;
 }
-
 
 static int lua_PMS2_getVer(lua_State* L) {
     int argc = lua_gettop(L);
@@ -601,8 +576,6 @@ static const luaL_Reg PMS2_functions[] = {
     {"getUpdateProgress", lua_PMS2_getUpdateProgress},
     {"isUpdating", lua_PMS2_isUpdating},
     {"startUpdate", lua_PMS2_startUpdate},
-    {"startFPGAUpdate", lua_PMS2_startFPGAUpdate},
-    {"getFPGAVer", lua_PMS2_getFPGAVer},
     {"isConnected", lua_PMS2_isConnected},
     {"hasUpdateSucceeded", lua_PMS2_hasUpdateSucceeded},
     {"getVer", lua_PMS2_getVer},

@@ -16,10 +16,8 @@ namespace PMS2 {
     bool isUpdating();
     bool hasUpdateSucceeded();
     void startUpdate(std::string path);
-    void startFPGAUpdate(std::string path);
     bool isConnected();
     float getVer();
-    float getFPGAVer();
     void getPDProfiles(u32* profiles);
     u8 getConf0();
     u16 getPot();

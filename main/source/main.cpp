@@ -28,6 +28,7 @@
 #include "ave.h"
 #include "system.h"
 #include "pms2.h"
+#include "picslim.h"
 #include "gcplus.h"
 #include "rvldd.h"
 #include "mx.h"
@@ -186,7 +187,7 @@ int main(int argc, char **argv) {
     printf("Checking if PMS2 is connected\n");
 
     //PMS2 includes on-board resistors on i2c lines, allowing full open-drain control
-    if (PMS2::isConnected())
+    if (PICSLIM::isConnected() || PMS2::isConnected())
         i2c_setMode(I2C_MODE_OPENDRAIN);
     else
         i2c_setMode(I2C_MODE_PUSHPULL);
@@ -311,7 +312,9 @@ int main(int argc, char **argv) {
     addWiiHomebrews();
 
     //This is somehow needed to get proper reading from PMS2
-    if (PMS2::isConnected()) {
+    if (PICSLIM::isConnected()) {
+        volatile u16 dummyPIC = PICSLIM::getBatDesignCapacity();
+    } else if (PMS2::isConnected()) {
         volatile u16 dummyPMS2 = PMS2::getBatDesignCapacity();
     }
 

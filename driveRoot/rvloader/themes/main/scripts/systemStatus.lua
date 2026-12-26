@@ -29,7 +29,7 @@ function statusSettings:draw(onFocus)
         if PMS2.isLite() then
             self.menuSystem:printLine("PMS Lite detected")
         else
-            self.menuSystem:printLine("PMS2 detected")
+            self.menuSystem:printLine((PMS2.NAME or "PMS2") .. " detected")
         end
 
         if chargeStatus == PMS2.CHG_STAT_NOT_CHG then

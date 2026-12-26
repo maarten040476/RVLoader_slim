@@ -31,6 +31,7 @@ void luaRegisterCustomLibs(lua_State* L) {
     luaRegisterAnimLib(L);
     luaRegisterGcpLib(L);
     luaRegisterPMS2Lib(L);
+    luaRegisterPICSLIMLib(L);    //after PMS2
     luaRegisterUAMPLib(L);
     luaRegisterThemeLib(L);
     luaRegisterHiidraLib(L);

@@ -22,6 +22,7 @@ void luaRegisterSysLib(lua_State* L);
 void luaRegisterAnimLib(lua_State* L);
 void luaRegisterGcpLib(lua_State* L);
 void luaRegisterPMS2Lib(lua_State* L);
+void luaRegisterPICSLIMLib(lua_State* L);
 void luaRegisterUAMPLib(lua_State* L);
 
 namespace LuaUtils {

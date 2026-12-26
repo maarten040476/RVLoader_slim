@@ -22,6 +22,8 @@ function powerSettings:init(font, lineHeight, columnWidth, sideMargin)
     self.prevUpdating = false
     self.hasToSetPID = false
     self.updatingFPGA = false
+    self.hasFPGA = FPGASLIM.isConnected()
+    self.fpgaVersion = self.hasFPGA and FPGASLIM.getVer() or 0
     self.updateTime = Time.getms() - self.updateTimeout
 
     self.showingShippingModeDialog = false
@@ -32,20 +34,29 @@ function powerSettings:init(font, lineHeight, columnWidth, sideMargin)
 
     self.pms2Version = PMS2.getVer()
     self.pms2InitVersion = PMS2.getVer()
-    self.fpgaVersion = PMS2.getFPGAVer()
 
     if PMS2.isLite() then
         if self.pms2InitVersion >= 1.2 then
-            self.selectionEnum = enum({"chgCurrent", "termCurrent", "preCurrent", "chargeVoltage", "TREG", "pwrBtnType", "pwrBtnPol", "statLEDType", "statLEDIntensity", "fanMin", "fanMax", "PIDTarget", "PIDkP", "PIDkI", "PIDkD", "runFanCalibration", "saveConfig", "firmwareUpdate", "fpgaUpdate", "shippingMode"})
+            self.selectionEnum = enum({"chgCurrent", "termCurrent", "preCurrent", "chargeVoltage", "TREG", "pwrBtnType", "pwrBtnPol", "statLEDType", "statLEDIntensity", "fanMin", "fanMax", "PIDTarget", "PIDkP", "PIDkI", "PIDkD", "runFanCalibration", "saveConfig", "firmwareUpdate", "shippingMode"})
         else
-            self.selectionEnum = enum({"chgCurrent", "termCurrent", "preCurrent", "chargeVoltage", "TREG", "pwrBtnType", "pwrBtnPol", "statLEDType", "saveConfig", "firmwareUpdate", "fpgaUpdate", "shippingMode"})
+            self.selectionEnum = enum({"chgCurrent", "termCurrent", "preCurrent", "chargeVoltage", "TREG", "pwrBtnType", "pwrBtnPol", "statLEDType", "saveConfig", "firmwareUpdate", "shippingMode"})
         end
     else
         if self.pms2InitVersion >= 1.2 then
-            self.selectionEnum = enum({"batCapacity", "chgCurrent", "termCurrent", "preCurrent", "chargeVoltage", "TREG", "pwrBtnType", "pwrBtnPol", "statLEDType", "statLEDIntensity", "fanMin", "fanMax", "PIDTarget", "PIDkP", "PIDkI", "PIDkD", "runFanCalibration", "saveConfig", "firmwareUpdate", "fpgaUpdate", "shippingMode"})
+            self.selectionEnum = enum({"batCapacity", "chgCurrent", "termCurrent", "preCurrent", "chargeVoltage", "TREG", "pwrBtnType", "pwrBtnPol", "statLEDType", "statLEDIntensity", "fanMin", "fanMax", "PIDTarget", "PIDkP", "PIDkI", "PIDkD", "runFanCalibration", "saveConfig", "firmwareUpdate", "shippingMode"})
         else
-            self.selectionEnum = enum({"batCapacity", "chgCurrent", "termCurrent", "preCurrent", "chargeVoltage", "TREG", "pwrBtnType", "pwrBtnPol", "statLEDType", "saveConfig", "firmwareUpdate", "fpgaUpdate", "shippingMode"})
+            self.selectionEnum = enum({"batCapacity", "chgCurrent", "termCurrent", "preCurrent", "chargeVoltage", "TREG", "pwrBtnType", "pwrBtnPol", "statLEDType", "saveConfig", "firmwareUpdate", "shippingMode"})
         end
+    end
+    if self.hasFPGA then
+        local names = {}
+        for i = 1, self.selectionEnum.size do
+            table.insert(names, self.selectionEnum[i].name)
+            if self.selectionEnum[i].name == "firmwareUpdate" then
+                table.insert(names, "fpgaUpdate")
+            end
+        end
+        self.selectionEnum = enum(names)
     end
     self.selected = self.selectionEnum[1]
 
@@ -86,26 +97,31 @@ function powerSettings:init(font, lineHeight, columnWidth, sideMargin)
     self.fanCalibrationMenu = fanCalibrationMenu(font, lineHeight, columnWidth, sideMargin, self)
 end
 
+--The thing being updated: FPGASLIM, or PMS2/PICSLIM
+function powerSettings:updater()
+    return self.updatingFPGA and FPGASLIM or PMS2
+end
+
 function powerSettings:draw(onFocus)
-    if PMS2.isUpdating() == false and self.prevUpdating then
+    if self:updater().isUpdating() == false and self.prevUpdating then
         self.updateTime = Time.getms()
         if self.updatingFPGA then
-            self.fpgaVersion = PMS2.getFPGAVer()
+            self.fpgaVersion = FPGASLIM.getVer()
         else
             self.pms2Version = PMS2.getVer()
         end
     end
-    self.prevUpdating = PMS2.isUpdating()
+    self.prevUpdating = self:updater().isUpdating()
 
-    if PMS2.isUpdating() or (Time.getms() - self.updateTime) < self.updateTimeout then
+    if self:updater().isUpdating() or (Time.getms() - self.updateTime) < self.updateTimeout then
         self.updateMenuSystem:start(onFocus)
         self.updateMenuSystem:printLine("Old version:", 0)
         self.updateMenuSystem:printLineValue(string.format("%.1f", self.oldVersion), false)
         self.updateMenuSystem:printLine("Update progress:", 0)
-        self.updateMenuSystem:printLineValue(PMS2.getUpdateProgress() .. " %%", false)
-        if not PMS2.isUpdating() then
+        self.updateMenuSystem:printLineValue(self:updater().getUpdateProgress() .. " %%", false)
+        if not self:updater().isUpdating() then
             topBarEnableWheel()
-            if PMS2.hasUpdateSucceeded() then
+            if self:updater().hasUpdateSucceeded() then
                 self.updateMenuSystem:printLine("New version:", 0)
                 self.updateMenuSystem:printLineValue(string.format("%.1f", self.updatingFPGA and self.fpgaVersion or self.pms2Version), false)
                 self.updateMenuSystem:printLine("Update complete! Will now return", 0)
@@ -113,6 +129,8 @@ function powerSettings:draw(onFocus)
                 self.updateMenuSystem:printLine("Update failed", 0)
                 if self.updatingFPGA then
                     self.updateMenuSystem:printLine("Make sure you have /fpga.bin on your USB drive", 0)
+                elseif PMS2.UPDATE_FILE then
+                    self.updateMenuSystem:printLine("Make sure you have " .. PMS2.UPDATE_FILE .. " on your USB drive", 0)
                 elseif PMS2.isLite() then
                     self.updateMenuSystem:printLine("Make sure you have /pms2_lite.bin on your USB drive", 0)
                 else
@@ -132,10 +150,12 @@ function powerSettings:draw(onFocus)
 
     self.menuSystem:start(onFocus)
     self.menuSystem:addSpacer("Info")
-    self.menuSystem:printInfoLine("PMS2 version:")
+    self.menuSystem:printInfoLine((PMS2.NAME or "PMS2") .. " version:")
     self.menuSystem:printLineValue(string.format("%.1f", self.pms2Version), false)
-    self.menuSystem:printInfoLine("FPGA version:")
-    self.menuSystem:printLineValue(string.format("%.1f", self.fpgaVersion), false)
+    if self.hasFPGA then
+        self.menuSystem:printInfoLine("FPGA version:")
+        self.menuSystem:printLineValue(string.format("%.1f", self.fpgaVersion), false)
+    end
 
     self.menuSystem:addSpacer("Charge settings")
     if not PMS2.isLite() then
@@ -203,7 +223,9 @@ function powerSettings:draw(onFocus)
 
     self.menuSystem:addSpacer("Firmware settings")
     self.menuSystem:printLine("Firmware update", self.selected.id)
-    self.menuSystem:printLine("FPGA firmware update", self.selected.id)
+    if self.hasFPGA then
+        self.menuSystem:printLine("FPGA firmware update", self.selected.id)
+    end
     self.menuSystem:printLine("Enable shipping mode", self.selected.id)
     self.menuSystem:finish()
 
@@ -224,11 +246,9 @@ function powerSettings:draw(onFocus)
 end
 
 function powerSettings:handleInputs(onFocus)
-    if PMS2.isUpdating() or (Time.getms() - self.updateTime) < self.updateTimeout then
-        if PMS2.isUpdating() then
-            if not self.updatingFPGA then
-                self.hasToSetPID = true
-            end
+    if self:updater().isUpdating() or (Time.getms() - self.updateTime) < self.updateTimeout then
+        if self:updater().isUpdating() then
+            self.hasToSetPID = not self.updatingFPGA
         elseif self.hasToSetPID then
             self.hasToSetPID = false
             if self.oldVersion < 1.2 and PMS2.getVer() >= 1.2 then
@@ -320,7 +340,9 @@ function powerSettings:handleInputs(onFocus)
             topBarDisableWheel()
             self.updatingFPGA = false
             self.oldVersion = self.pms2Version
-            if PMS2.isLite() then
+            if PMS2.UPDATE_FILE then
+                PMS2.startUpdate(PMS2.UPDATE_FILE)
+            elseif PMS2.isLite() then
                 PMS2.startUpdate("/pms2_lite.bin")
             else
                 PMS2.startUpdate("/pms2.bin")
@@ -329,7 +351,7 @@ function powerSettings:handleInputs(onFocus)
             topBarDisableWheel()
             self.updatingFPGA = true
             self.oldVersion = self.fpgaVersion
-            PMS2.startFPGAUpdate("/fpga.bin")
+            FPGASLIM.startUpdate("/fpga.bin")
         elseif self.selected == self.selectionEnum.shippingMode then
             topBarDisableWheel()
             self.showingShippingModeDialog = true
