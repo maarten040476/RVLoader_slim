@@ -22,7 +22,7 @@ DCFlushRange:
     dcbf r0, r3
     addi r3, r3, 0x20
     bdnz 2b
-    sc
+    sync
     blr
 
     .globl ICInvalidateRange
