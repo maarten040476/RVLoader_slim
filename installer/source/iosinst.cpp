@@ -641,6 +641,13 @@ void installIOS(u8 slot, u8 newSlot, bool patches, WiFiMode wifi) {
     freeWAD(&wad);
 }
 
+//openWAD points certs at the built-in haxx_certs, which must not be passed to
+//free(), so take it out before freeWAD
+static void freeOpenedWAD(WAD* wad) {
+    wad->certs = NULL;
+    freeWAD(wad);
+}
+
 static WAD ohbcWad;
 static bool ohbcLoaded = false;
 
@@ -686,7 +693,7 @@ bool loadHomebrewChannelWAD() {
     //Only accept the OHBC WAD, so the old channel is never removed by mistake
     if (ohbcWad.tmd->TitleID != 0x000100014F484243ULL) {
         printf("%s is not the Open Homebrew Channel\n", path.c_str());
-        freeWAD(&ohbcWad);
+        freeOpenedWAD(&ohbcWad);
         return false;
     }
 
@@ -707,7 +714,7 @@ bool fixHomebrewChannel() {
     get_title_key((signed_blob*)ohbcWad.tik, key);
     aes_set_key(key);
     s32 ret = installIOSWAD(&ohbcWad);
-    freeWAD(&ohbcWad);
+    freeOpenedWAD(&ohbcWad);
     ohbcLoaded = false;
     if (ret < 0)
         return false;
