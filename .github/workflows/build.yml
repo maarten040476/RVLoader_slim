@@ -15,6 +15,11 @@ jobs:
       with:
         submodules: recursive
 
+    - name: Check libogc version
+      run: |
+        dkp-pacman -Q libogc
+        $DEVKITPPC/bin/powerpc-eabi-nm $DEVKITPRO/libogc/lib/wii/libogc.a | grep __myArena2Lo || echo "libogc has NO __myArena2Lo"
+
     - name: Make
       run: |
         make clean
@@ -25,6 +30,12 @@ jobs:
       with:
         name: SD Card Files
         path: ./driveRoot/
+
+    - name: Upload debug files
+      uses: actions/upload-artifact@v6
+      with:
+        name: Debug files
+        path: main/main.elf
 
     - name: Setup tmate session
       if: ${{ failure() }}
