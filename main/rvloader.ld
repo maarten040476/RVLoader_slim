@@ -43,7 +43,7 @@ SECTIONS {
 
 }
 
-PROVIDE_HIDDEN( __Arena2Lo    = 0x90002000 );
+PROVIDE_HIDDEN( __Arena2Lo    = __mem2_end );
 PROVIDE_HIDDEN( __Arena2Hi    = 0x933e0000 );
 PROVIDE_HIDDEN( __ipcbufferLo = 0x933e0000 );
 PROVIDE_HIDDEN( __ipcbufferHi = 0x93400000 );
