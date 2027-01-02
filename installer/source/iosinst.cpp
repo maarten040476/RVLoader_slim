@@ -2,12 +2,12 @@
 #include <stdlib.h>
 #include <string.h>
 #include <malloc.h>
+#include <unistd.h>
 #include <gccore.h>
 #include <wiiuse/wpad.h>
 #include <ogc/machine/processor.h>
 #include <ogc/es.h>
 #include <ogc/ipc.h>
-#include <unistd.h>
 
 #include "system.h"
 #include "sha1.h"
@@ -15,10 +15,17 @@
 #include "debug.h"
 #include "haxx_certs.h"
 #include "wd_bin.h"
+#include "autowifi.h"
+#include "iosinst.h"
+
+extern "C" {
+    extern void udelay(int us);
+};
 
 #define IOS36_WAD_PATH "/IOS36-64-v3608.wad"
 #define IOS58_WAD_PATH "/IOS58-64-v6176.wad"
 #define IOS80_WAD_PATH "/IOS80-64-v6944.wad"
+#define OHBC_WAD_PATH "/OHBC.wad"
 
 static u8 commonkey[16] = {0xeb, 0xe4, 0x2a, 0x22, 0x5e, 0x85, 0x93, 0xe4, 0x48, 0xd9, 0xc5, 0x45, 0x73, 0x81, 0xaa, 0xf7};
 
@@ -376,7 +383,7 @@ void loadIOSModules() {
             FILE* fp = fopen(IOSWADPaths[slot], "rb");
             if (!fp) {
                 printf("Couldn't find IOS%u WAD at %s\n", iosSlotList[slot], IOSWADPaths[slot]);
-                usleep(3000000);
+                udelay(3000000);
                 exit(0);
             }
             fclose(fp);
@@ -384,7 +391,7 @@ void loadIOSModules() {
                 printf("Successfully loaded IOS%u WAD\n", iosSlotList[slot]);
             } else {
                 printf("Failed to load IOS%u WAD at %s\n", iosSlotList[slot], IOSWADPaths[slot]);
-                usleep(3000000);
+                udelay(3000000);
                 exit(0);
             }
         } else {
@@ -494,7 +501,83 @@ void injectNoWiFi(WAD* wad) {
     wad->data = tempData;
 }
 
-void installIOS(u8 slot, u8 newSlot, bool patches, bool nowifi) {
+//WD builds supported by the auto patch. The added code is the same for both,
+//only its location and the two strings it points to differ
+typedef struct {
+    sha1 hash;
+    u32 cave;
+    u32 wl0String;
+    u32 cmdString;
+} AutoWDBuild;
+
+static const AutoWDBuild autoWDBuilds[] = {
+    //IOS36 and IOS80
+    {{0x41, 0xF6, 0x57, 0x42, 0x94, 0xB4, 0xB3, 0x5E, 0x6E, 0x40, 0x14, 0x35, 0xA2, 0x0C, 0xBD, 0xC0, 0x9E, 0x36, 0xF5, 0x3F},
+     0x0E698, 0x13EBDCB8, 0x13EBE434},
+    //IOS58
+    {{0x79, 0xA9, 0xF2, 0x15, 0xEA, 0x9B, 0x38, 0xFD, 0x08, 0x5D, 0xA3, 0x27, 0x20, 0xA7, 0xD3, 0x98, 0x18, 0xC8, 0x70, 0x1D},
+     0x0FC6C, 0x13EBF080, 0x13EBFA08},
+};
+
+static void writeWord(u8* ptr, u32 word) {
+    ptr[0] = word >> 24;
+    ptr[1] = word >> 16;
+    ptr[2] = word >> 8;
+    ptr[3] = word;
+}
+
+static u32 readWord(const u8* ptr) {
+    return ((u32)ptr[0] << 24) | ((u32)ptr[1] << 16) | ((u32)ptr[2] << 8) | ptr[3];
+}
+
+static void patchAutoWD(u8* data, const AutoWDBuild* build) {
+    u8* code = data + build->cave;
+    memcpy(code, autoWDCode, sizeof(autoWDCode));
+
+    //The data words in the added code hold the IOS36/80 string addresses
+    for (u32 i = 0; i + 4 <= sizeof(autoWDCode); i += 4) {
+        if (readWord(code + i) == autoWDBuilds[0].wl0String)
+            writeWord(code + i, build->wl0String);
+        else if (readWord(code + i) == autoWDBuilds[0].cmdString)
+            writeWord(code + i, build->cmdString);
+    }
+
+    //At 0x700: bl to the added code (card check)
+    writeWord(data + 0x700, 0xEB000000 | ((build->cave - 0x700 - 8) >> 2));
+}
+
+//Patches WD and WL in place. Returns false if either one wasn't found
+static bool injectAutoWiFi(WAD* wad, u8 slot) {
+    bool foundWD = false;
+    bool foundWL = false;
+
+    for (u32 i = 0; i < wad->tmd->ContentCount; i++) {
+        bool patched = false;
+
+        if (!memcmp(wad->tmd->Contents[i].SHA1, IOSWiFiHashes[slot][1], 0x14)) {
+            for (u32 j = 0; j < sizeof(autoWLWords) / sizeof(autoWLWords[0]); j++)
+                writeWord(wad->data[i] + autoWLWords[j].offset, autoWLWords[j].word);
+            foundWL = patched = true;
+        } else {
+            for (u32 j = 0; j < sizeof(autoWDBuilds) / sizeof(autoWDBuilds[0]); j++) {
+                if (!memcmp(wad->tmd->Contents[i].SHA1, autoWDBuilds[j].hash, 0x14)) {
+                    patchAutoWD(wad->data[i], &autoWDBuilds[j]);
+                    foundWD = patched = true;
+                    break;
+                }
+            }
+        }
+
+        if (patched) {
+            DCFlushRange(wad->data[i], wad->tmd->Contents[i].Size);
+            SHA1(wad->data[i], wad->tmd->Contents[i].Size, wad->tmd->Contents[i].SHA1);
+        }
+    }
+
+    return foundWD && foundWL;
+}
+
+void installIOS(u8 slot, u8 newSlot, bool patches, WiFiMode wifi) {
     printf("Installing IOS%u as IOS%u\n", slot, newSlot);
     switch (slot) {
         case 36:
@@ -526,9 +609,18 @@ void installIOS(u8 slot, u8 newSlot, bool patches, bool nowifi) {
         SHA1(wad.data[wad.tmd->BootIndex], wad.tmd->Contents[wad.tmd->BootIndex].Size, wad.tmd->Contents[wad.tmd->BootIndex].SHA1);
     }
 
-    if (nowifi) {
+    if (wifi == WIFI_REMOVE) {
         printf("Injecting NoWiFi\n");
         injectNoWiFi(&wad);
+    } else if (wifi == WIFI_AUTO) {
+        printf("Injecting Auto WiFi\n");
+        if (!injectAutoWiFi(&wad, slot)) {
+            printf("WD or WL not recognised. IOS%u left unchanged\n", newSlot);
+            Debug("WD or WL not recognised. IOS%u left unchanged\n", newSlot);
+            freeWAD(&wad);
+            usleep(5000000);
+            return;
+        }
     }
 
     change_ticket_title_id((signed_blob*)wad.tik, 0x00000001, newSlot);
@@ -547,4 +639,51 @@ void installIOS(u8 slot, u8 newSlot, bool patches, bool nowifi) {
     installIOSWAD(&wad);
 
     freeWAD(&wad);
+}
+
+//Installs the Open Homebrew Channel, then removes the old one (title ID LULZ)
+bool fixHomebrewChannel() {
+    WAD wad;
+    if (!openWAD(OHBC_WAD_PATH, &wad)) {
+        printf("Couldn't open %s. Homebrew Channel left unchanged\n", OHBC_WAD_PATH);
+        return false;
+    }
+
+    //Only accept the OHBC WAD, so the old channel is never removed by mistake
+    if (wad.tmd->TitleID != 0x000100014F484243ULL) {
+        printf("%s is not the Open Homebrew Channel\n", OHBC_WAD_PATH);
+        freeWAD(&wad);
+        return false;
+    }
+
+    printf("Installing Open Homebrew Channel\n");
+    u8 key[16];
+    get_title_key((signed_blob*)wad.tik, key);
+    aes_set_key(key);
+    s32 ret = installIOSWAD(&wad);
+    freeWAD(&wad);
+    if (ret < 0)
+        return false;
+
+    const u64 oldHBC = 0x000100014C554C5AULL;
+    u32 views = 0;
+    if (ES_GetNumTicketViews(oldHBC, &views) < 0 || views == 0)
+        return true; //No old channel to remove
+
+    printf("Removing old Homebrew Channel\n");
+    tikview* view = (tikview*)memalign(0x20, views * sizeof(tikview));
+    ret = ES_GetTicketViews(oldHBC, view, views);
+    if (ret >= 0)
+        ret = ES_DeleteTitleContent(oldHBC);
+    if (ret >= 0)
+        ret = ES_DeleteTitle(oldHBC);
+    for (u32 i = 0; i < views && ret >= 0; i++)
+        ret = ES_DeleteTicket(&view[i]);
+    free(view);
+
+    if (ret < 0) {
+        printf("Couldn't remove the old channel: %d\n", ret);
+        Debug("Couldn't remove the old channel: %d\n", ret);
+    }
+    return true;
 }

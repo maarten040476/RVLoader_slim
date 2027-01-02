@@ -177,14 +177,16 @@ int main(int argc, char **argv) {
 
     loadIOSModules();
     Debug("Starting install\n");
-    bool nowifi = true;
+    static const char* wifiNames[] = {"No  ", "Yes ", "Auto"};
+    int wifi = WIFI_REMOVE;
     bool vga = false;
+    bool fixHBC = false;
     bool confirmInstall = false;
     do {
         printf("\x1b[2J");
         fflush(stdout);
         printf("\x1b[2;0HInitialization complete.");
-        printf("\x1b[3;0HIt is strongly recommended to patch out the WiFi module.\nIt is still possible to enable WiFi on the fly when booting a Wii game.");
+        printf("\x1b[3;0HPatch out WiFi: Auto works with or without the WiFi module.\nFix Homebrew Channel needs OHBC.wad on the root of your USB drive.");
         printf("\x1b[5;0HIf you enable VGA, YPbPr component video input won't work anymore.\nMake sure to select the right option");
         printf("\x1b[7;0HSelect the desired install options:");
 
@@ -201,7 +203,7 @@ int main(int argc, char **argv) {
             int wHeld = WPAD_ButtonsHeld(0);
 
             if (down & PAD_BUTTON_DOWN || wDown & WPAD_BUTTON_DOWN) {
-                if (cursor < 1)
+                if (cursor < 2)
                     cursor++;
             }
 
@@ -211,10 +213,14 @@ int main(int argc, char **argv) {
             }
 
             if (down & PAD_BUTTON_LEFT || wDown & WPAD_BUTTON_LEFT || down & PAD_BUTTON_RIGHT || wDown & WPAD_BUTTON_RIGHT) {
-                if (cursor == 0)
-                    nowifi = !nowifi;
+                if (cursor == 0) {
+                    bool left = down & PAD_BUTTON_LEFT || wDown & WPAD_BUTTON_LEFT;
+                    wifi = (wifi + (left ? 2 : 1)) % 3;
+                }
                 if (cursor == 1)
                     vga = !vga;
+                if (cursor == 2)
+                    fixHBC = !fixHBC;
             }
 
             if (down & PAD_BUTTON_START || wDown & WPAD_BUTTON_HOME)
@@ -227,8 +233,9 @@ int main(int argc, char **argv) {
                 exit(0);
             }
 
-            printf("\x1b[9;0H%c Patch out WiFi: %s", (cursor == 0) ? '>' : ' ', nowifi ? "Yes" : "No ");
+            printf("\x1b[9;0H%c Patch out WiFi: %s", (cursor == 0) ? '>' : ' ', wifiNames[wifi]);
             printf("\x1b[10;0H%c Enable VGA: %s", (cursor == 1) ? '>' : ' ', vga ? "Yes" : "No ");
+            printf("\x1b[11;0H%c Fix Homebrew Channel: %s", (cursor == 2) ? '>' : ' ', fixHBC ? "Yes" : "No ");
 
             VIDEO_WaitVSync();
         }
@@ -236,9 +243,10 @@ int main(int argc, char **argv) {
         printf("\x1b[2J");
         fflush(stdout);
         printf("\x1b[2;0HYou have selected:");
-        printf("\x1b[4;0HPatch out WiFi: %s", nowifi ? "Yes" : "No ");
+        printf("\x1b[4;0HPatch out WiFi: %s", wifiNames[wifi]);
         printf("\x1b[5;0HEnable VGA: %s", vga ? "Yes" : "No ");
-        printf("\x1b[7;0HHold the Start/Home button for 2 seconds to begin the install process.\nPress B to go back and change your options.");
+        printf("\x1b[6;0HFix Homebrew Channel: %s", fixHBC ? "Yes" : "No ");
+        printf("\x1b[8;0HHold the Start/Home button for 2 seconds to begin the install process.\nPress B to go back and change your options.");
 
         u64 timer = gettime();
 
@@ -271,15 +279,17 @@ int main(int argc, char **argv) {
     fflush(stdout);
     printf("\x1b[2;0HBeginning installation\n");
 
-    installIOS(36, 236, true, true); //Install a patched IOS36 with NoWiFi into slot 236
-    installIOS(58, 240, false, true); //Install a copy of IOS58 with NoWiFi into slot 240
-    installIOS(80, 241, false, true); //Install a copy of IOS80 with NoWiFi into slot 241
-    //Install IOSes 36, 58, 80 with or without NoWiFi depending on user settings
-    installIOS(36, 36, false, nowifi);
-    installIOS(58, 58, false, nowifi);
-    installIOS(80, 80, false, nowifi);
+    installIOS(36, 236, true, WIFI_REMOVE); //Install a patched IOS36 with NoWiFi into slot 236
+    installIOS(58, 240, false, WIFI_REMOVE); //Install a copy of IOS58 with NoWiFi into slot 240
+    installIOS(80, 241, false, WIFI_REMOVE); //Install a copy of IOS80 with NoWiFi into slot 241
+    //Install IOSes 36, 58, 80 with the selected WiFi mode
+    installIOS(36, 36, false, (WiFiMode)wifi);
+    installIOS(58, 58, false, (WiFiMode)wifi);
+    installIOS(80, 80, false, (WiFiMode)wifi);
 
     printf("Finished IOS install\n");
+    if (fixHBC && !fixHomebrewChannel())
+        usleep(5000000);
     if (checkMX()) {
         FILE* fp;
         printf("MX found. Copying font file\n");

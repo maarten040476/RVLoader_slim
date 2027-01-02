@@ -4,10 +4,10 @@ ifeq ($(strip $(DEVKITPPC)),)
 $(error "Please set DEVKITPPC in your environment. export DEVKITPPC=<path to>devkitPPC")
 endif
 
-SUBPROJECTS := dolbooter bootloader installer discloader codehandler readROMPatch libGUI main copy
+SUBPROJECTS := dolbooter bootloader installer discloader codehandler readROMPatch libGUI main rvlbooter copy
 .PHONY: all forced clean $(SUBPROJECTS)
 
-all: main
+all: rvlbooter
 forced: clean all
 
 dolbooter:
@@ -58,11 +58,17 @@ main: dolbooter bootloader installer discloader codehandler readROMPatch
 	@echo " "
 	$(MAKE) -C main
 
-copy: main
+rvlbooter: main
+	@echo " "
+	@echo "Building RVLoader rvlbooter"
+	@echo " "
+	$(MAKE) -C rvlbooter
+
+copy: rvlbooter
 	@echo " "
 	@echo "Copying build to external drive"
 	@echo " "
-	@cp main/boot.dol /media/aurelio/SANDISK/apps/rvloader
+	@cp rvlbooter/boot.dol /media/aurelio/SANDISK/apps/rvloader
 	@udisksctl unmount -b /dev/sdb
 	@udisksctl power-off -b /dev/sdb
 
@@ -77,3 +83,4 @@ clean:
 	$(MAKE) -C codehandler clean
 	$(MAKE) -C libGUI clean
 	$(MAKE) -C main clean
+	$(MAKE) -C rvlbooter clean
