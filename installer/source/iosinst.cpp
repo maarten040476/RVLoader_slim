@@ -18,6 +18,8 @@
 #include "debug.h"
 #include "haxx_certs.h"
 #include "wd_bin.h"
+#include "su_tmd.h"
+#include "su_tik.h"
 #include "autowifi.h"
 #include "iosinst.h"
 
@@ -716,19 +718,39 @@ bool fixHomebrewChannel() {
         return true; //No old channel to remove
 
     printf("Removing old Homebrew Channel\n");
-    tikview* view = (tikview*)memalign(0x20, views * sizeof(tikview));
+
+    //Removing a title needs more rights than the installer has by default
+    u32 keyId = 0;
+    ret = ES_Identify((signed_blob*)haxx_certs, haxx_certs_size, (signed_blob*)su_tmd, su_tmd_size, (signed_blob*)su_tik, su_tik_size, &keyId);
+    printf("  Identify: %d\n", ret);
+
+    //IOS writes in 32 byte cache lines, so the buffer size must be a multiple
+    //of 32 or it damages the memory behind it
+    u32 viewsSize = (views * sizeof(tikview) + 31) & ~31;
+    tikview* view = (tikview*)memalign(0x20, viewsSize);
+    static u8 oneView[(sizeof(tikview) + 31) & ~31] __attribute__((aligned(32)));
+
     ret = ES_GetTicketViews(oldHBC, view, views);
-    if (ret >= 0)
-        ret = ES_DeleteTitleContent(oldHBC);
-    if (ret >= 0)
-        ret = ES_DeleteTitle(oldHBC);
-    for (u32 i = 0; i < views && ret >= 0; i++)
-        ret = ES_DeleteTicket(&view[i]);
+    for (u32 i = 0; i < views && ret >= 0; i++) {
+        memcpy(oneView, &view[i], sizeof(tikview));
+        ret = ES_DeleteTicket((tikview*)oneView);
+    }
+    printf("  Delete ticket: %d\n", ret);
     free(view);
+
+    if (ret >= 0) {
+        ret = ES_DeleteTitleContent(oldHBC);
+        printf("  Delete contents: %d\n", ret);
+    }
+    if (ret >= 0) {
+        ret = ES_DeleteTitle(oldHBC);
+        printf("  Delete title: %d\n", ret);
+    }
 
     if (ret < 0) {
         printf("Couldn't remove the old channel: %d\n", ret);
         Debug("Couldn't remove the old channel: %d\n", ret);
     }
+    usleep(8000000); //Leave the results on screen
     return true;
 }
