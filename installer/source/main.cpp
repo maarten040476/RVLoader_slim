@@ -186,7 +186,7 @@ int main(int argc, char **argv) {
         printf("\x1b[2J");
         fflush(stdout);
         printf("\x1b[2;0HInitialization complete.");
-        printf("\x1b[3;0HPatch out WiFi: Auto works with or without the WiFi module.\nFix Homebrew Channel needs OHBC.wad on the root of your USB drive.");
+        printf("\x1b[3;0HPatch out WiFi: Auto works with or without the WiFi module.\nFix Homebrew Channel needs the OHBC .wad on the root of your USB drive.");
         printf("\x1b[5;0HIf you enable VGA, YPbPr component video input won't work anymore.\nMake sure to select the right option");
         printf("\x1b[7;0HSelect the desired install options:");
 
@@ -278,6 +278,9 @@ int main(int argc, char **argv) {
     printf("\x1b[2J");
     fflush(stdout);
     printf("\x1b[2;0HBeginning installation\n");
+
+    if (fixHBC && !loadHomebrewChannelWAD())
+        usleep(5000000);
 
     installIOS(36, 236, true, WIFI_REMOVE); //Install a patched IOS36 with NoWiFi into slot 236
     installIOS(58, 240, false, WIFI_REMOVE); //Install a copy of IOS58 with NoWiFi into slot 240

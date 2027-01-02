@@ -8,4 +8,5 @@ enum WiFiMode {
 
 void loadIOSModules();
 void installIOS(u8 slot, u8 newSlot, bool patches, WiFiMode wifi);
+bool loadHomebrewChannelWAD();
 bool fixHomebrewChannel();

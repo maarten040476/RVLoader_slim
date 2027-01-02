@@ -8,6 +8,9 @@
 #include <ogc/es.h>
 #include <ogc/ipc.h>
 #include <unistd.h>
+#include <dirent.h>
+#include <errno.h>
+#include <ctype.h>
 
 #include "system.h"
 #include "sha1.h"
@@ -21,7 +24,6 @@
 #define IOS36_WAD_PATH "/IOS36-64-v3608.wad"
 #define IOS58_WAD_PATH "/IOS58-64-v6176.wad"
 #define IOS80_WAD_PATH "/IOS80-64-v6944.wad"
-#define OHBC_WAD_PATH "/OHBC.wad"
 
 static u8 commonkey[16] = {0xeb, 0xe4, 0x2a, 0x22, 0x5e, 0x85, 0x93, 0xe4, 0x48, 0xd9, 0xc5, 0x45, 0x73, 0x81, 0xaa, 0xf7};
 
@@ -637,27 +639,74 @@ void installIOS(u8 slot, u8 newSlot, bool patches, WiFiMode wifi) {
     freeWAD(&wad);
 }
 
-//Installs the Open Homebrew Channel, then removes the old one (title ID LULZ)
-bool fixHomebrewChannel() {
-    WAD wad;
-    if (!openWAD(OHBC_WAD_PATH, &wad)) {
-        printf("Couldn't open %s. Homebrew Channel left unchanged\n", OHBC_WAD_PATH);
+static WAD ohbcWad;
+static bool ohbcLoaded = false;
+
+//Loads the OHBC WAD from the root of the USB drive. Done before any IOS is
+//installed. Accepts any .wad with "ohbc" in its name, such as the original
+//download name Homebrew.Channel.-.OHBC.wad
+bool loadHomebrewChannelWAD() {
+    std::string path;
+    DIR* dir = opendir("/");
+    if (dir) {
+        struct dirent* entry;
+        while ((entry = readdir(dir)) != NULL) {
+            std::string name = entry->d_name;
+            for (size_t i = 0; i < name.size(); i++)
+                name[i] = tolower((unsigned char)name[i]);
+            if (name.find("ohbc") != std::string::npos && name.find(".wad") != std::string::npos) {
+                path = std::string("/") + entry->d_name;
+                break;
+            }
+        }
+        closedir(dir);
+    }
+
+    if (path.empty()) {
+        printf("No OHBC .wad found on the root of the USB drive (SD is not read)\n");
+        return false;
+    }
+
+    FILE* fp = fopen(path.c_str(), "rb");
+    if (!fp) {
+        printf("%s: can't open, error %d\n", path.c_str(), errno);
+        return false;
+    }
+    fseek(fp, 0, SEEK_END);
+    long size = ftell(fp);
+    fclose(fp);
+
+    if (!openWAD(path, &ohbcWad)) {
+        printf("%s (%ld bytes) is not a readable WAD\n", path.c_str(), size);
         return false;
     }
 
     //Only accept the OHBC WAD, so the old channel is never removed by mistake
-    if (wad.tmd->TitleID != 0x000100014F484243ULL) {
-        printf("%s is not the Open Homebrew Channel\n", OHBC_WAD_PATH);
-        freeWAD(&wad);
+    if (ohbcWad.tmd->TitleID != 0x000100014F484243ULL) {
+        printf("%s is not the Open Homebrew Channel\n", path.c_str());
+        freeWAD(&ohbcWad);
+        return false;
+    }
+
+    printf("Loaded %s\n", path.c_str());
+    ohbcLoaded = true;
+    return true;
+}
+
+//Installs the Open Homebrew Channel, then removes the old one (title ID LULZ)
+bool fixHomebrewChannel() {
+    if (!ohbcLoaded) {
+        printf("Homebrew Channel left unchanged\n");
         return false;
     }
 
     printf("Installing Open Homebrew Channel\n");
     u8 key[16];
-    get_title_key((signed_blob*)wad.tik, key);
+    get_title_key((signed_blob*)ohbcWad.tik, key);
     aes_set_key(key);
-    s32 ret = installIOSWAD(&wad);
-    freeWAD(&wad);
+    s32 ret = installIOSWAD(&ohbcWad);
+    freeWAD(&ohbcWad);
+    ohbcLoaded = false;
     if (ret < 0)
         return false;
 
