@@ -153,7 +153,6 @@ DEPENDS	:=	$(OFILES:.o=.d)
 $(OUTPUT).dol: $(OUTPUT).elf
 	@$(MAKE) -f $(DEVKITPPC)/wii_rules $@
 	@cp $@ $(CURDIR)/../../driveRoot/apps/RVLoader/boot.dol
-	@cp $@ $(CURDIR)/../../rvlbooter/main.dol
 
 $(OUTPUT).elf: $(OFILES)
 
